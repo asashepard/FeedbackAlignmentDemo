@@ -216,16 +216,20 @@ export default function Home() {
   const [hiddenSize, setHiddenSize] = useState(128);
   const [learningRate, setLearningRate] = useState(0.5);
   const [batchSize, setBatchSize] = useState(128);
+  const [numTrials, setNumTrials] = useState(5);
   const [isRunning, setIsRunning] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
   const [digitsData, setDigitsData] = useState<DigitsData | null>(null);
   const [chartData, setChartData] = useState<
     { epoch: number; backprop: number; feedbackAlignment: number }[]
   >([]);
-  const [finalResults, setFinalResults] = useState<{
-    backprop: number;
-    feedbackAlignment: number;
-  } | null>(null);
+  const [currentTrial, setCurrentTrial] = useState(0);
+  const [trialResults, setTrialResults] = useState<
+    { trial: number; backprop: number; feedbackAlignment: number }[]
+  >([]);
+  const [allTrialCurves, setAllTrialCurves] = useState<
+    { backprop: number[]; feedbackAlignment: number[] }[]
+  >([]);
   const stopRef = useRef(false);
 
   // Load digits data on mount
@@ -238,28 +242,28 @@ export default function Home() {
     });
   }, []);
 
-  const runExperiment = useCallback(async () => {
-    if (!digitsData) return;
-    
-    setIsRunning(true);
-    setChartData([]);
-    setFinalResults(null);
-    stopRef.current = false;
+  // Run a single trial and return results
+  const runSingleTrial = useCallback(async (
+    trialNum: number,
+    X_train: number[][],
+    X_test: number[][],
+    y_train: number[][],
+    y_test: number[][]
+  ): Promise<{ accA: number[]; accB: number[] } | null> => {
+    const inputSize = X_train[0].length;
+    const outputSize = y_train[0].length;
 
-    const { X_train, X_test, y_train, y_test } = digitsData;
-    const inputSize = X_train[0].length;  // 64
-    const outputSize = y_train[0].length; // 10
-
-    // Initialize networks (same as main.py)
     const netA = new NeuralNet(inputSize, hiddenSize, outputSize, learningRate, "backprop");
     const netB = new NeuralNet(inputSize, hiddenSize, outputSize, learningRate, "feedback_alignment");
 
-    const newChartData: { epoch: number; backprop: number; feedbackAlignment: number }[] = [];
+    const accA: number[] = [];
+    const accB: number[] = [];
+    const animData: { epoch: number; backprop: number; feedbackAlignment: number }[] = [];
 
     for (let epoch = 0; epoch < epochs; epoch++) {
-      if (stopRef.current) break;
+      if (stopRef.current) return null;
 
-      // Mini-batch training (same as main.py)
+      // Mini-batch training
       const indices = Array.from({ length: X_train.length }, (_, i) => i);
       for (let i = indices.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -270,53 +274,113 @@ export default function Home() {
       const X_batch = batchIndices.map((i) => X_train[i]);
       const y_batch = batchIndices.map((i) => y_train[i]);
 
-      // Train both networks
       netA.forward(X_batch);
       netA.backward(X_batch, y_batch);
       netB.forward(X_batch);
       netB.backward(X_batch, y_batch);
 
-      // Evaluate on test set
       const outA = netA.forward(X_test);
       const outB = netB.forward(X_test);
 
-      let correctA = 0,
-        correctB = 0;
+      let correctA = 0, correctB = 0;
       for (let i = 0; i < X_test.length; i++) {
         if (argmax(outA[i]) === argmax(y_test[i])) correctA++;
         if (argmax(outB[i]) === argmax(y_test[i])) correctB++;
       }
 
-      const accA = correctA / X_test.length;
-      const accB = correctB / X_test.length;
+      const accuracyA = Math.round((correctA / X_test.length) * 1000) / 10;
+      const accuracyB = Math.round((correctB / X_test.length) * 1000) / 10;
+      
+      accA.push(accuracyA);
+      accB.push(accuracyB);
 
-      newChartData.push({
+      animData.push({
         epoch: epoch + 1,
-        backprop: Math.round(accA * 1000) / 10,
-        feedbackAlignment: Math.round(accB * 1000) / 10,
+        backprop: accuracyA,
+        feedbackAlignment: accuracyB,
       });
 
-      // Update chart every 5 epochs for smoother UI
-      if (epoch % 5 === 0 || epoch === epochs - 1) {
-        setChartData([...newChartData]);
-        await new Promise((r) => setTimeout(r, 10));
+      // Animate: update chart every 3 epochs
+      if (epoch % 3 === 0 || epoch === epochs - 1) {
+        setChartData([...animData]);
+        await new Promise((r) => setTimeout(r, 5));
       }
     }
 
-    if (!stopRef.current && newChartData.length > 0) {
-      const last = newChartData[newChartData.length - 1];
-      setFinalResults({
-        backprop: last.backprop,
-        feedbackAlignment: last.feedbackAlignment,
-      });
+    return { accA, accB };
+  }, [epochs, hiddenSize, learningRate, batchSize]);
+
+  const runExperiment = useCallback(async () => {
+    if (!digitsData) return;
+    
+    setIsRunning(true);
+    setChartData([]);
+    setTrialResults([]);
+    setAllTrialCurves([]);
+    setCurrentTrial(0);
+    stopRef.current = false;
+
+    const { X_train, X_test, y_train, y_test } = digitsData;
+    const newTrialResults: { trial: number; backprop: number; feedbackAlignment: number }[] = [];
+    const newAllCurves: { backprop: number[]; feedbackAlignment: number[] }[] = [];
+
+    for (let trial = 0; trial < numTrials; trial++) {
+      if (stopRef.current) break;
+      
+      setCurrentTrial(trial + 1);
+      setChartData([]); // Clear chart for new trial animation
+
+      const result = await runSingleTrial(trial + 1, X_train, X_test, y_train, y_test);
+      
+      if (result && !stopRef.current) {
+        const { accA, accB } = result;
+        newTrialResults.push({
+          trial: trial + 1,
+          backprop: accA[accA.length - 1],
+          feedbackAlignment: accB[accB.length - 1],
+        });
+        newAllCurves.push({ backprop: accA, feedbackAlignment: accB });
+        setTrialResults([...newTrialResults]);
+        setAllTrialCurves([...newAllCurves]);
+
+        // Brief pause between trials
+        if (trial < numTrials - 1) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
     }
 
+    // Show final averaged results
+    if (newAllCurves.length > 0 && !stopRef.current) {
+      // Compute mean curves
+      const meanData: { epoch: number; backprop: number; feedbackAlignment: number }[] = [];
+      for (let e = 0; e < epochs; e++) {
+        const meanA = newAllCurves.reduce((sum, c) => sum + c.backprop[e], 0) / newAllCurves.length;
+        const meanB = newAllCurves.reduce((sum, c) => sum + c.feedbackAlignment[e], 0) / newAllCurves.length;
+        meanData.push({
+          epoch: e + 1,
+          backprop: Math.round(meanA * 10) / 10,
+          feedbackAlignment: Math.round(meanB * 10) / 10,
+        });
+      }
+      setChartData(meanData);
+    }
+
+    setCurrentTrial(0);
     setIsRunning(false);
-  }, [epochs, hiddenSize, learningRate, batchSize, digitsData]);
+  }, [epochs, numTrials, digitsData, runSingleTrial]);
 
   const stopExperiment = () => {
     stopRef.current = true;
   };
+
+  // Compute statistics
+  const stats = trialResults.length > 0 ? {
+    meanA: trialResults.reduce((s, r) => s + r.backprop, 0) / trialResults.length,
+    meanB: trialResults.reduce((s, r) => s + r.feedbackAlignment, 0) / trialResults.length,
+    stdA: Math.sqrt(trialResults.reduce((s, r) => s + Math.pow(r.backprop - trialResults.reduce((s2, r2) => s2 + r2.backprop, 0) / trialResults.length, 2), 0) / trialResults.length),
+    stdB: Math.sqrt(trialResults.reduce((s, r) => s + Math.pow(r.feedbackAlignment - trialResults.reduce((s2, r2) => s2 + r2.feedbackAlignment, 0) / trialResults.length, 2), 0) / trialResults.length),
+  } : null;
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-zinc-900 to-black text-white p-8">
@@ -335,7 +399,19 @@ export default function Home() {
           <p className="text-xs text-zinc-500 mb-4">
             Dataset: sklearn digits (1437 train, 360 test, 64 features, 10 classes)
           </p>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+            <div>
+              <label className="block text-sm text-zinc-400 mb-1">Trials</label>
+              <input
+                type="number"
+                value={numTrials}
+                onChange={(e) => setNumTrials(Number(e.target.value))}
+                className="w-full bg-zinc-700 rounded px-3 py-2 text-white border border-zinc-600 focus:border-blue-500 focus:outline-none"
+                min={1}
+                max={20}
+                disabled={isRunning}
+              />
+            </div>
             <div>
               <label className="block text-sm text-zinc-400 mb-1">Epochs</label>
               <input
@@ -386,7 +462,7 @@ export default function Home() {
               />
             </div>
           </div>
-          <div className="mt-4 flex gap-3">
+          <div className="mt-4 flex gap-3 items-center">
             <button
               onClick={runExperiment}
               disabled={isRunning || !dataLoaded}
@@ -395,19 +471,30 @@ export default function Home() {
               {!dataLoaded ? "Loading data..." : isRunning ? "Running..." : "Run Experiment"}
             </button>
             {isRunning && (
-              <button
-                onClick={stopExperiment}
-                className="px-6 py-2 bg-red-600 hover:bg-red-700 rounded-lg font-medium transition-colors"
-              >
-                Stop
-              </button>
+              <>
+                <button
+                  onClick={stopExperiment}
+                  className="px-6 py-2 bg-red-600 hover:bg-red-700 rounded-lg font-medium transition-colors"
+                >
+                  Stop
+                </button>
+                <span className="text-zinc-400 text-sm ml-2">
+                  Trial {currentTrial} of {numTrials}
+                </span>
+              </>
             )}
           </div>
         </div>
 
         {/* Chart */}
         <div className="bg-zinc-800/50 rounded-xl p-6 border border-zinc-700 mb-8">
-          <h2 className="text-lg font-semibold mb-4 text-zinc-200">Test Accuracy Over Training</h2>
+          <h2 className="text-lg font-semibold mb-4 text-zinc-200">
+            {isRunning && currentTrial > 0 
+              ? `Trial ${currentTrial} - Training...` 
+              : trialResults.length > 0 
+                ? `Mean Accuracy (${trialResults.length} trials)` 
+                : "Test Accuracy Over Training"}
+          </h2>
           <div className="h-80">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={chartData}>
@@ -415,6 +502,8 @@ export default function Home() {
                 <XAxis
                   dataKey="epoch"
                   stroke="#888"
+                  domain={[1, epochs]}
+                  type="number"
                   label={{ value: "Epoch", position: "bottom", fill: "#888" }}
                 />
                 <YAxis
@@ -433,6 +522,7 @@ export default function Home() {
                   strokeWidth={2}
                   dot={false}
                   name="Backprop (W^T)"
+                  isAnimationActive={false}
                 />
                 <Line
                   type="monotone"
@@ -441,35 +531,67 @@ export default function Home() {
                   strokeWidth={2}
                   dot={false}
                   name="Feedback Alignment (Random B)"
+                  isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Results */}
-        {finalResults && (
+        {/* Trial Results Table */}
+        {trialResults.length > 0 && !isRunning && (
           <div className="bg-zinc-800/50 rounded-xl p-6 border border-zinc-700 mb-8">
-            <h2 className="text-lg font-semibold mb-4 text-zinc-200">Final Results</h2>
-            <div className="grid grid-cols-2 gap-6">
-              <div className="text-center p-4 bg-blue-900/30 rounded-lg border border-blue-700">
-                <div className="text-3xl font-bold text-blue-400">{finalResults.backprop}%</div>
-                <div className="text-sm text-zinc-400 mt-1">Backpropagation</div>
-                <div className="text-xs text-zinc-500">Uses W² transpose</div>
-              </div>
-              <div className="text-center p-4 bg-orange-900/30 rounded-lg border border-orange-700">
-                <div className="text-3xl font-bold text-orange-400">{finalResults.feedbackAlignment}%</div>
-                <div className="text-sm text-zinc-400 mt-1">Feedback Alignment</div>
-                <div className="text-xs text-zinc-500">Uses fixed random B</div>
-              </div>
+            <h2 className="text-lg font-semibold mb-4 text-zinc-200">Trial Results</h2>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-zinc-700">
+                    <th className="text-left py-2 px-3 text-zinc-400">Trial</th>
+                    <th className="text-right py-2 px-3 text-blue-400">Backprop</th>
+                    <th className="text-right py-2 px-3 text-orange-400">Feedback Alignment</th>
+                    <th className="text-right py-2 px-3 text-zinc-400">Difference</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trialResults.map((r) => (
+                    <tr key={r.trial} className="border-b border-zinc-800">
+                      <td className="py-2 px-3">{r.trial}</td>
+                      <td className="text-right py-2 px-3 text-blue-300">{r.backprop.toFixed(1)}%</td>
+                      <td className="text-right py-2 px-3 text-orange-300">{r.feedbackAlignment.toFixed(1)}%</td>
+                      <td className="text-right py-2 px-3 text-zinc-400">
+                        {(r.backprop - r.feedbackAlignment).toFixed(1)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <p className="text-center text-zinc-400 mt-4 text-sm">
-              {Math.abs(finalResults.backprop - finalResults.feedbackAlignment) < 5
-                ? "✨ Both methods achieve similar performance! Feedback Alignment works despite using random weights."
-                : finalResults.backprop > finalResults.feedbackAlignment
-                ? "Backprop outperforms, but Feedback Alignment still learns effectively."
-                : "Feedback Alignment surprisingly outperformed Backprop this run!"}
-            </p>
+            
+            {/* Summary Statistics */}
+            {stats && (
+              <div className="mt-6 grid grid-cols-2 gap-6">
+                <div className="text-center p-4 bg-blue-900/30 rounded-lg border border-blue-700">
+                  <div className="text-3xl font-bold text-blue-400">{stats.meanA.toFixed(1)}%</div>
+                  <div className="text-sm text-zinc-400 mt-1">Backpropagation (mean)</div>
+                  <div className="text-xs text-zinc-500">σ = {stats.stdA.toFixed(2)}%</div>
+                </div>
+                <div className="text-center p-4 bg-orange-900/30 rounded-lg border border-orange-700">
+                  <div className="text-3xl font-bold text-orange-400">{stats.meanB.toFixed(1)}%</div>
+                  <div className="text-sm text-zinc-400 mt-1">Feedback Alignment (mean)</div>
+                  <div className="text-xs text-zinc-500">σ = {stats.stdB.toFixed(2)}%</div>
+                </div>
+              </div>
+            )}
+            
+            {stats && (
+              <p className="text-center text-zinc-400 mt-4 text-sm">
+                {Math.abs(stats.meanA - stats.meanB) < 3
+                  ? `✨ Both methods achieve similar performance! FA reaches ${(stats.meanB / stats.meanA * 100).toFixed(1)}% of Backprop's accuracy.`
+                  : stats.meanA > stats.meanB
+                  ? `Backprop outperforms by ${(stats.meanA - stats.meanB).toFixed(1)}%, but Feedback Alignment still learns effectively.`
+                  : `Feedback Alignment surprisingly outperformed Backprop by ${(stats.meanB - stats.meanA).toFixed(1)}%!`}
+              </p>
+            )}
           </div>
         )}
 
