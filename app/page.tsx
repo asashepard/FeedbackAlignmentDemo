@@ -208,6 +208,269 @@ async function loadDigitsData(): Promise<DigitsData> {
 }
 
 // ============================================================
+// Network Visualization Component
+// ============================================================
+type NetworkWeights = {
+  W1: number[][];
+  W2: number[][];
+  B?: number[][];
+};
+
+function NetworkVisualization({ 
+  backprop, 
+  feedbackAlignment,
+  hiddenSize,
+  isRunning
+}: { 
+  backprop: NetworkWeights | null;
+  feedbackAlignment: (NetworkWeights & { B: number[][] }) | null;
+  hiddenSize: number;
+  isRunning: boolean;
+}) {
+  // Show fewer nodes for visualization (subsample)
+  const inputNodes = 6;  // Show 6 of 64 input features
+  const hiddenNodes = Math.min(8, hiddenSize);  // Show up to 8 hidden nodes
+  const outputNodes = 10;  // All 10 digit classes
+
+  // Get weight visual properties - strong contrast between weak and strong
+  const getWeightStyle = (weight: number, maxAbs: number, isForward: boolean) => {
+    const normalized = Math.abs(weight) / (maxAbs || 1);
+    // Exponential scaling for more dramatic difference
+    const strength = Math.pow(normalized, 0.5); // sqrt makes differences more visible
+    
+    // Opacity: weak connections nearly invisible, strong ones bright
+    const opacity = 0.05 + strength * 0.9;
+    // Width: weak = thin, strong = thick
+    const strokeWidth = 0.5 + strength * 3;
+    
+    // Color based on sign: positive = warm, negative = cool
+    let color: string;
+    if (isForward) {
+      if (weight >= 0) {
+        // Positive: orange/yellow
+        color = `rgba(251, 146, 60, ${opacity})`;
+      } else {
+        // Negative: blue/cyan  
+        color = `rgba(56, 189, 248, ${opacity})`;
+      }
+    } else {
+      // B matrix: purple regardless of sign
+      color = `rgba(192, 132, 252, ${opacity})`;
+    }
+    
+    return { color, strokeWidth, opacity };
+  };
+
+  const getMaxAbsWeight = (weights: number[][] | undefined) => {
+    if (!weights || weights.length === 0) return 1;
+    let max = 0;
+    for (const row of weights) {
+      for (const w of row) {
+        max = Math.max(max, Math.abs(w));
+      }
+    }
+    return max || 1;
+  };
+
+  const renderNetwork = (
+    weights: NetworkWeights | null,
+    label: string,
+    accentColor: string,
+    showB: boolean = false
+  ) => {
+    const svgWidth = 320;
+    const svgHeight = 280;
+    const padding = 30;
+    const layerX = [padding + 10, svgWidth / 2, svgWidth - padding - 10];
+    
+    // Subsample indices
+    const inputIndices = Array.from({ length: inputNodes }, (_, i) => Math.floor(i * 64 / inputNodes));
+    const hiddenIndices = Array.from({ length: hiddenNodes }, (_, i) => Math.floor(i * hiddenSize / hiddenNodes));
+    
+    const maxW1 = getMaxAbsWeight(weights?.W1);
+    const maxW2 = getMaxAbsWeight(weights?.W2);
+    const maxB = showB && weights && 'B' in weights ? getMaxAbsWeight((weights as NetworkWeights & { B: number[][] }).B) : 1;
+
+    const getY = (index: number, total: number) => {
+      const usableHeight = svgHeight - 60;
+      const spacing = usableHeight / (total - 1 || 1);
+      return 25 + index * spacing;
+    };
+
+    return (
+      <div className="flex flex-col items-center">
+        <div className={`text-base font-semibold mb-3 ${accentColor}`}>{label}</div>
+        <svg width={svgWidth} height={svgHeight} className="bg-zinc-900/80 rounded-xl border border-zinc-700">
+          {/* Draw connections */}
+          {weights && (
+            <>
+              {/* W1 connections (input -> hidden) - solid lines */}
+              {inputIndices.map((inputIdx, i) => {
+                const y1 = getY(i, inputNodes);
+                return hiddenIndices.map((hiddenIdx, j) => {
+                  const y2 = getY(j, hiddenNodes);
+                  const weight = weights.W1[inputIdx]?.[hiddenIdx] ?? 0;
+                  const style = getWeightStyle(weight, maxW1, true);
+                  return (
+                    <line
+                      key={`w1-${i}-${j}`}
+                      x1={layerX[0] + 8}
+                      y1={y1}
+                      x2={layerX[1] - 8}
+                      y2={y2}
+                      stroke={style.color}
+                      strokeWidth={style.strokeWidth}
+                    />
+                  );
+                });
+              })}
+              {/* W2 connections (hidden -> output) - solid lines */}
+              {hiddenIndices.map((hiddenIdx, i) => {
+                const y1 = getY(i, hiddenNodes);
+                return Array.from({ length: outputNodes }, (_, j) => {
+                  const y2 = getY(j, outputNodes);
+                  const weight = weights.W2[hiddenIdx]?.[j] ?? 0;
+                  const style = getWeightStyle(weight, maxW2, true);
+                  return (
+                    <line
+                      key={`w2-${i}-${j}`}
+                      x1={layerX[1] + 8}
+                      y1={y1}
+                      x2={layerX[2] - 10}
+                      y2={y2}
+                      stroke={style.color}
+                      strokeWidth={style.strokeWidth}
+                    />
+                  );
+                });
+              })}
+              {/* Backward signal visualization (dashed) - only for FA */}
+              {showB && 'B' in weights && (weights as NetworkWeights & { B: number[][] }).B && (
+                <>
+                  {Array.from({ length: outputNodes }, (_, i) => {
+                    const y1 = getY(i, outputNodes);
+                    return hiddenIndices.map((hiddenIdx, j) => {
+                      const y2 = getY(j, hiddenNodes);
+                      const B = (weights as NetworkWeights & { B: number[][] }).B;
+                      const weight = B[i]?.[hiddenIdx] ?? 0;
+                      const style = getWeightStyle(weight, maxB, false);
+                      return (
+                        <line
+                          key={`b-${i}-${j}`}
+                          x1={layerX[2] - 14}
+                          y1={y1}
+                          x2={layerX[1] + 12}
+                          y2={y2}
+                          stroke={style.color}
+                          strokeWidth={style.strokeWidth * 0.7}
+                          strokeDasharray="4,2"
+                        />
+                      );
+                    });
+                  })}
+                </>
+              )}
+            </>
+          )}
+          
+          {/* Draw nodes on top of connections */}
+          {/* Input layer */}
+          {Array.from({ length: inputNodes }, (_, i) => (
+            <circle
+              key={`input-${i}`}
+              cx={layerX[0]}
+              cy={getY(i, inputNodes)}
+              r={6}
+              fill="#52525b"
+              stroke="#a1a1aa"
+              strokeWidth={2}
+            />
+          ))}
+          {/* Hidden layer */}
+          {Array.from({ length: hiddenNodes }, (_, i) => (
+            <circle
+              key={`hidden-${i}`}
+              cx={layerX[1]}
+              cy={getY(i, hiddenNodes)}
+              r={7}
+              fill={showB ? '#f97316' : '#3b82f6'}
+              stroke="#fff"
+              strokeWidth={2}
+            />
+          ))}
+          {/* Output layer */}
+          {Array.from({ length: outputNodes }, (_, i) => (
+            <g key={`output-${i}`}>
+              <circle
+                cx={layerX[2]}
+                cy={getY(i, outputNodes)}
+                r={9}
+                fill="#27272a"
+                stroke="#71717a"
+                strokeWidth={2}
+              />
+              <text
+                x={layerX[2]}
+                y={getY(i, outputNodes) + 4}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight="bold"
+                fill="#e4e4e7"
+              >
+                {i}
+              </text>
+            </g>
+          ))}
+          
+          {/* Layer labels at bottom */}
+          <text x={layerX[0]} y={svgHeight - 8} textAnchor="middle" fontSize={11} fill="#a1a1aa">Input</text>
+          <text x={layerX[1]} y={svgHeight - 8} textAnchor="middle" fontSize={11} fill="#a1a1aa">Hidden</text>
+          <text x={layerX[2]} y={svgHeight - 8} textAnchor="middle" fontSize={11} fill="#a1a1aa">Output</text>
+        </svg>
+        
+        {/* Legend */}
+        <div className="flex flex-wrap gap-3 mt-3 text-xs justify-center">
+          <div className="flex items-center gap-1">
+            <div className="w-5 h-1 bg-orange-400 rounded"></div>
+            <span className="text-zinc-400">Positive (+)</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <div className="w-5 h-1 bg-sky-400 rounded"></div>
+            <span className="text-zinc-400">Negative (−)</span>
+          </div>
+          {showB && (
+            <div className="flex items-center gap-1">
+              <div className="w-5 h-0.5 border-t-2 border-dashed border-purple-400"></div>
+              <span className="text-purple-400">Fixed B</span>
+            </div>
+          )}
+          <div className="flex items-center gap-1 text-zinc-500">
+            <span className="text-[10px]">Thickness = strength</span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="bg-zinc-800/50 rounded-xl p-6 border border-zinc-700 mb-8">
+      <h2 className="text-lg font-semibold mb-2 text-zinc-200">
+        Live Network Weights
+        {isRunning && <span className="ml-2 text-sm font-normal text-green-400 animate-pulse">● updating</span>}
+      </h2>
+      <p className="text-sm text-zinc-400 mb-5">
+        Watch weights change during training. <span className="text-orange-400">Orange</span> = positive, <span className="text-sky-400">Blue</span> = negative. 
+        Thicker lines = stronger connections.
+      </p>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 justify-items-center">
+        {renderNetwork(backprop, "Backpropagation", "text-blue-400", false)}
+        {renderNetwork(feedbackAlignment, "Feedback Alignment", "text-orange-400", true)}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
 // Main Component
 // ============================================================
 export default function Home() {
@@ -228,6 +491,10 @@ export default function Home() {
   const [allTrialCurves, setAllTrialCurves] = useState<
     { backprop: number[]; feedbackAlignment: number[] }[]
   >([]);
+  const [networkState, setNetworkState] = useState<{
+    backprop: { W1: number[][]; W2: number[][] } | null;
+    feedbackAlignment: { W1: number[][]; W2: number[][]; B: number[][] } | null;
+  }>({ backprop: null, feedbackAlignment: null });
   const stopRef = useRef(false);
 
   // Load digits data on mount
@@ -318,6 +585,13 @@ export default function Home() {
           animData.push(point);
         }
         setChartData(animData);
+        
+        // Update network visualization state
+        setNetworkState({
+          backprop: { W1: netA.W1, W2: netA.W2 },
+          feedbackAlignment: { W1: netB.W1, W2: netB.W2, B: netB.B! },
+        });
+        
         // Minimal delay - just enough for React to render
         await new Promise((r) => setTimeout(r, 1));
       }
@@ -567,6 +841,14 @@ export default function Home() {
             </ResponsiveContainer>
           </div>
         </div>
+
+        {/* Network Visualization */}
+        <NetworkVisualization
+          backprop={networkState.backprop}
+          feedbackAlignment={networkState.feedbackAlignment}
+          hiddenSize={hiddenSize}
+          isRunning={isRunning}
+        />
 
         {/* Trial Results Table */}
         {trialResults.length > 0 && !isRunning && (
