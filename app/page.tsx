@@ -220,9 +220,7 @@ export default function Home() {
   const [isRunning, setIsRunning] = useState(false);
   const [dataLoaded, setDataLoaded] = useState(false);
   const [digitsData, setDigitsData] = useState<DigitsData | null>(null);
-  const [chartData, setChartData] = useState<
-    { epoch: number; backprop: number; feedbackAlignment: number }[]
-  >([]);
+  const [chartData, setChartData] = useState<Record<string, number>[]>([]);
   const [currentTrial, setCurrentTrial] = useState(0);
   const [trialResults, setTrialResults] = useState<
     { trial: number; backprop: number; feedbackAlignment: number }[]
@@ -248,7 +246,8 @@ export default function Home() {
     X_train: number[][],
     X_test: number[][],
     y_train: number[][],
-    y_test: number[][]
+    y_test: number[][],
+    completedCurves: { backprop: number[]; feedbackAlignment: number[] }[]
   ): Promise<{ accA: number[]; accB: number[] } | null> => {
     const inputSize = X_train[0].length;
     const outputSize = y_train[0].length;
@@ -258,12 +257,19 @@ export default function Home() {
 
     const accA: number[] = [];
     const accB: number[] = [];
-    const animData: { epoch: number; backprop: number; feedbackAlignment: number }[] = [];
+    
+    // Pre-compute completed curves data once (optimization)
+    const completedData: Record<string, number>[][] = completedCurves.map((curve, idx) => 
+      curve.backprop.map((_, e) => ({
+        [`backprop_t${idx}`]: curve.backprop[e],
+        [`fa_t${idx}`]: curve.feedbackAlignment[e],
+      }))
+    );
 
     for (let epoch = 0; epoch < epochs; epoch++) {
       if (stopRef.current) return null;
 
-      // Mini-batch training
+      // Mini-batch training - reuse shuffled indices array
       const indices = Array.from({ length: X_train.length }, (_, i) => i);
       for (let i = indices.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -294,16 +300,26 @@ export default function Home() {
       accA.push(accuracyA);
       accB.push(accuracyB);
 
-      animData.push({
-        epoch: epoch + 1,
-        backprop: accuracyA,
-        feedbackAlignment: accuracyB,
-      });
-
-      // Animate: update chart every 3 epochs
-      if (epoch % 3 === 0 || epoch === epochs - 1) {
-        setChartData([...animData]);
-        await new Promise((r) => setTimeout(r, 5));
+      // Animate: update chart every 10 epochs (faster animation)
+      if (epoch % 10 === 0 || epoch === epochs - 1) {
+        const animData: Record<string, number>[] = [];
+        // Always show all epochs for completed curves, current progress for active trial
+        for (let e = 0; e < epochs; e++) {
+          const point: Record<string, number> = { epoch: e + 1 };
+          // Merge pre-computed completed curve data (all epochs)
+          completedData.forEach(curveData => {
+            if (curveData[e]) Object.assign(point, curveData[e]);
+          });
+          // Add current trial curve (only up to current epoch)
+          if (e <= epoch) {
+            point.backprop = accA[e];
+            point.feedbackAlignment = accB[e];
+          }
+          animData.push(point);
+        }
+        setChartData(animData);
+        // Minimal delay - just enough for React to render
+        await new Promise((r) => setTimeout(r, 1));
       }
     }
 
@@ -328,9 +344,8 @@ export default function Home() {
       if (stopRef.current) break;
       
       setCurrentTrial(trial + 1);
-      setChartData([]); // Clear chart for new trial animation
 
-      const result = await runSingleTrial(trial + 1, X_train, X_test, y_train, y_test);
+      const result = await runSingleTrial(trial + 1, X_train, X_test, y_train, y_test, newAllCurves);
       
       if (result && !stopRef.current) {
         const { accA, accB } = result;
@@ -343,27 +358,31 @@ export default function Home() {
         setTrialResults([...newTrialResults]);
         setAllTrialCurves([...newAllCurves]);
 
-        // Brief pause between trials
+        // Brief pause between trials (just enough to see the transition)
         if (trial < numTrials - 1) {
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 100));
         }
       }
     }
 
-    // Show final averaged results
+    // Show final results with all greyed curves + mean
     if (newAllCurves.length > 0 && !stopRef.current) {
-      // Compute mean curves
-      const meanData: { epoch: number; backprop: number; feedbackAlignment: number }[] = [];
+      const finalData: Record<string, number>[] = [];
       for (let e = 0; e < epochs; e++) {
+        const point: Record<string, number> = { epoch: e + 1 };
+        // Add all trial curves (greyed out)
+        newAllCurves.forEach((curve, idx) => {
+          point[`backprop_t${idx}`] = curve.backprop[e];
+          point[`fa_t${idx}`] = curve.feedbackAlignment[e];
+        });
+        // Add mean curves
         const meanA = newAllCurves.reduce((sum, c) => sum + c.backprop[e], 0) / newAllCurves.length;
         const meanB = newAllCurves.reduce((sum, c) => sum + c.feedbackAlignment[e], 0) / newAllCurves.length;
-        meanData.push({
-          epoch: e + 1,
-          backprop: Math.round(meanA * 10) / 10,
-          feedbackAlignment: Math.round(meanB * 10) / 10,
-        });
+        point.backprop = Math.round(meanA * 10) / 10;
+        point.feedbackAlignment = Math.round(meanB * 10) / 10;
+        finalData.push(point);
       }
-      setChartData(meanData);
+      setChartData(finalData);
     }
 
     setCurrentTrial(0);
@@ -490,7 +509,7 @@ export default function Home() {
         <div className="bg-zinc-800/50 rounded-xl p-6 border border-zinc-700 mb-8">
           <h2 className="text-lg font-semibold mb-4 text-zinc-200">
             {isRunning && currentTrial > 0 
-              ? `Trial ${currentTrial} - Training...` 
+              ? `Trial ${currentTrial} of ${numTrials} - Training...` 
               : trialResults.length > 0 
                 ? `Mean Accuracy (${trialResults.length} trials)` 
                 : "Test Accuracy Over Training"}
@@ -515,13 +534,41 @@ export default function Home() {
                   contentStyle={{ backgroundColor: "#27272a", border: "1px solid #3f3f46" }}
                 />
                 <Legend />
+                {/* Render greyed-out completed trial curves */}
+                {allTrialCurves.map((_, idx) => (
+                  <Line
+                    key={`backprop_t${idx}`}
+                    type="monotone"
+                    dataKey={`backprop_t${idx}`}
+                    stroke="#60a5fa"
+                    strokeWidth={1}
+                    strokeOpacity={0.25}
+                    dot={false}
+                    isAnimationActive={false}
+                    legendType="none"
+                  />
+                ))}
+                {allTrialCurves.map((_, idx) => (
+                  <Line
+                    key={`fa_t${idx}`}
+                    type="monotone"
+                    dataKey={`fa_t${idx}`}
+                    stroke="#fb923c"
+                    strokeWidth={1}
+                    strokeOpacity={0.25}
+                    dot={false}
+                    isAnimationActive={false}
+                    legendType="none"
+                  />
+                ))}
+                {/* Current trial or mean curve (bright) */}
                 <Line
                   type="monotone"
                   dataKey="backprop"
                   stroke="#60a5fa"
                   strokeWidth={2}
                   dot={false}
-                  name="Backprop (W^T)"
+                  name={isRunning ? "Backprop (current)" : "Backprop (mean)"}
                   isAnimationActive={false}
                 />
                 <Line
@@ -530,7 +577,7 @@ export default function Home() {
                   stroke="#fb923c"
                   strokeWidth={2}
                   dot={false}
-                  name="Feedback Alignment (Random B)"
+                  name={isRunning ? "Feedback Alignment (current)" : "Feedback Alignment (mean)"}
                   isAnimationActive={false}
                 />
               </LineChart>
