@@ -415,12 +415,9 @@ export default function Home() {
         {/* Parameter Controls */}
         <div className="bg-zinc-800/50 rounded-xl p-6 mb-8 border border-zinc-700">
           <h2 className="text-lg font-semibold mb-4 text-zinc-200">Experiment Parameters</h2>
-          <p className="text-xs text-zinc-500 mb-4">
-            Dataset: sklearn digits (1437 train, 360 test, 64 features, 10 classes)
-          </p>
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <div>
-              <label className="block text-sm text-zinc-400 mb-1">Trials</label>
+              <label className="block text-sm font-medium text-zinc-300 mb-1">Number of Trials</label>
               <input
                 type="number"
                 value={numTrials}
@@ -430,21 +427,12 @@ export default function Home() {
                 max={20}
                 disabled={isRunning}
               />
+              <p className="text-xs text-zinc-500 mt-1">
+                More trials = more statistical confidence. Each trial trains fresh networks with different random initializations.
+              </p>
             </div>
             <div>
-              <label className="block text-sm text-zinc-400 mb-1">Epochs</label>
-              <input
-                type="number"
-                value={epochs}
-                onChange={(e) => setEpochs(Number(e.target.value))}
-                className="w-full bg-zinc-700 rounded px-3 py-2 text-white border border-zinc-600 focus:border-blue-500 focus:outline-none"
-                min={10}
-                max={500}
-                disabled={isRunning}
-              />
-            </div>
-            <div>
-              <label className="block text-sm text-zinc-400 mb-1">Hidden Size</label>
+              <label className="block text-sm font-medium text-zinc-300 mb-1">Hidden Layer Size</label>
               <input
                 type="number"
                 value={hiddenSize}
@@ -454,9 +442,12 @@ export default function Home() {
                 max={256}
                 disabled={isRunning}
               />
+              <p className="text-xs text-zinc-500 mt-1">
+                Number of neurons in the hidden layer. Larger = more capacity to learn, but slower training.
+              </p>
             </div>
             <div>
-              <label className="block text-sm text-zinc-400 mb-1">Learning Rate</label>
+              <label className="block text-sm font-medium text-zinc-300 mb-1">Learning Rate</label>
               <input
                 type="number"
                 value={learningRate}
@@ -467,18 +458,9 @@ export default function Home() {
                 max={2}
                 disabled={isRunning}
               />
-            </div>
-            <div>
-              <label className="block text-sm text-zinc-400 mb-1">Batch Size</label>
-              <input
-                type="number"
-                value={batchSize}
-                onChange={(e) => setBatchSize(Number(e.target.value))}
-                className="w-full bg-zinc-700 rounded px-3 py-2 text-white border border-zinc-600 focus:border-blue-500 focus:outline-none"
-                min={16}
-                max={256}
-                disabled={isRunning}
-              />
+              <p className="text-xs text-zinc-500 mt-1">
+                How fast the network updates weights. Too high = unstable, too low = slow learning.
+              </p>
             </div>
           </div>
           <div className="mt-4 flex gap-3 items-center">
@@ -514,26 +496,27 @@ export default function Home() {
                 ? `Mean Accuracy (${trialResults.length} trials)` 
                 : "Test Accuracy Over Training"}
           </h2>
-          <div className="h-80">
+          <div style={{ height: 350 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#444" />
+              <LineChart data={chartData} margin={{ top: 5, bottom: 20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#444" horizontal={true} vertical={false} />
                 <XAxis
                   dataKey="epoch"
                   stroke="#888"
                   domain={[1, epochs]}
                   type="number"
-                  label={{ value: "Epoch", position: "bottom", fill: "#888" }}
+                  label={{ value: "Epoch", position: "insideBottom", offset: -10, fill: "#888" }}
                 />
                 <YAxis
                   stroke="#888"
                   domain={[0, 100]}
+                  ticks={[0, 50, 100]}
                   label={{ value: "Accuracy (%)", angle: -90, position: "insideLeft", fill: "#888" }}
                 />
                 <Tooltip
                   contentStyle={{ backgroundColor: "#27272a", border: "1px solid #3f3f46" }}
                 />
-                <Legend />
+                <Legend verticalAlign="top" wrapperStyle={{ paddingBottom: 10 }} />
                 {/* Render greyed-out completed trial curves */}
                 {allTrialCurves.map((_, idx) => (
                   <Line
@@ -641,38 +624,6 @@ export default function Home() {
             )}
           </div>
         )}
-
-        {/* Explanation */}
-        <div className="bg-zinc-800/50 rounded-xl p-6 border border-zinc-700">
-          <h2 className="text-lg font-semibold mb-4 text-zinc-200">The Weight Transport Problem</h2>
-          <div className="grid md:grid-cols-2 gap-6 text-sm text-zinc-300">
-            <div>
-              <h3 className="font-semibold text-blue-400 mb-2">🔵 Backpropagation</h3>
-              <p className="mb-2">
-                Standard backprop uses the <strong>transpose of forward weights</strong> (W²ᵀ) to propagate
-                errors backward. This requires each synapse to &quot;know&quot; the weight of other
-                synapses—biologically impossible!
-              </p>
-              <code className="block bg-black/30 p-2 rounded text-xs">
-                error_hidden = error × W²ᵀ
-              </code>
-            </div>
-            <div>
-              <h3 className="font-semibold text-orange-400 mb-2">🟠 Feedback Alignment</h3>
-              <p className="mb-2">
-                Uses a <strong>fixed random matrix B</strong> instead of W²ᵀ. Surprisingly, learning
-                still works! The forward weights &quot;align&quot; with B over time.
-              </p>
-              <code className="block bg-black/30 p-2 rounded text-xs">
-                error_hidden = error × B (fixed random)
-              </code>
-            </div>
-          </div>
-          <p className="text-zinc-400 mt-4 text-sm text-center">
-            This demonstrates that biological neural networks could potentially learn using local
-            information only—a key insight for understanding brain learning mechanisms.
-          </p>
-        </div>
 
         <footer className="text-center text-zinc-600 text-sm mt-8">
           CSCI 317 Final Project Demo — Backprop vs Feedback Alignment
